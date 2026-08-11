@@ -1,0 +1,27 @@
+.example.env
+  s_e4dc9dc026aadc::t_758042fb15b63e 1-4
+.gitignore
+  s_e4dc9dc026aadc::t_65d4043ae85bc3 1-3
+Cargo.lock
+  s_e4dc9dc026aadc::t_d9819789766009 1-1373
+README.md
+  s_e4dc9dc026aadc::t_c27adb3d412cb4 1-67
+crates/ai-core/src/config/providers_config.rs
+  s_e4dc9dc026aadc::t_3107d1feaad0a1 1-31
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.14",
+  "base_commit_sha": "a8dec9eb24a201e7a202e4f4f0d0557ebc5c6f18",
+  "prompts": {},
+  "sessions": {
+    "s_e4dc9dc026aadc": {
+      "agent_id": {
+        "tool": "pi",
+        "id": "019ff11b-ce86-7d4b-806f-20637d60f375",
+        "model": "deepseek-v4-flash"
+      },
+      "human_author": "LyQing63 <1827304875@qq.com>"
+    }
+  }
+}
