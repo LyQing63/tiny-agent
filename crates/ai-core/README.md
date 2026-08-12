@@ -1,42 +1,68 @@
 # ai-core
 
-AI 请求层：供应商适配、配置加载、HTTP 传输。对外只暴露一个门面方法 `simple_chat`，按 model 自动路由到对应供应商。
+AI 请求层：供应商适配、配置加载、HTTP 传输、流式。对外门面只暴露四个方法，按 model 自动路由到对应供应商。
+
+## 门面 API
+
+```rust
+// 完整对话：model 路由 + 上下文 + 模型配置项
+let resp = simple_chat("deepseek-chat", context, options).await?;
+resp.text(); // 拼接输出文本
+
+// 流式对话：返回事件通道，Text 增量 + Response 收尾（含 usage）
+let mut rx = simple_chat_stream("deepseek-chat", context, options).await?;
+while let Some(ev) = rx.recv().await {
+    match ev? {
+        ChatStreamEvent::Text(t) => print!("{t}"),
+        ChatStreamEvent::Response(r) => { /* 完整结构化响应 */ }
+    }
+}
+
+// 动态注册供应商（name 需已在 PROVIDERS 中登记）
+register_provider("DEEPSEEK", config)?;
+
+// 可用供应商清单：名称 + 可路由 models
+let providers = list_providers();
+```
+
+需在 tokio runtime 内调用。注册表首次调用时从 env 懒构建，之后可动态增补。
 
 ## 分层架构
 
 ```
 调用方（ai-agent / 外部）
-        │  simple_chat(model, messages)
+        │  simple_chat / simple_chat_stream / register_provider / list_providers
         ▼
-lib.rs  Facade ── 注册表懒构建（OnceLock，首次调用时从 env 构建一次）
+lib.rs  Facade ── 注册表（OnceLock<RwLock<ProviderRegistry>>）
         │
         ▼
 provider  ProviderRegistry  model → Arc<dyn Provider>（注册表模式）
         │
         ▼
-provider  DeepSeek（适配层：URL / 默认值 / 校验）
+provider  DeepSeek（适配层：URL / 默认值 / wire ↔ 域模型映射）
         │
         ▼
-api      post_json（传输：Bearer 认证 + JSON 进出，共享连接池，60s 超时）
+api      post_json / post_stream（传输：Bearer + JSON + SSE 解析）
 ```
 
-职责边界：**api = 传输（怎么发），message = 格式（发什么），provider = 适配（URL/默认值），registry = 路由（model → provider）**。
+职责边界：**api = 传输（怎么发），message = 格式（发什么），provider = 适配（映射），registry = 路由（model → provider）**。
 
 ## 各模块
 
 | 模块 | 职责 |
 |------|------|
-| `api` | 通用 HTTP 传输：`post_json<B, R>(url, api_key, body)` |
+| `api` | `post_json` / `post_stream`：统一请求器带指数退避重试（最多 5 次），SSE 流解析（独立无超时 client） |
 | `config` | `ProviderConfig` + `get_provider_config(name)`：启动时从 env 读取 |
-| `message` | 域模型：`Message`（构造器 user/assistant/system）、`ChatRequest`/`ChatResponse`（OpenAI 兼容 wire 格式）、`Response` |
-| `provider` | `Provider` trait（含 `models()`）、`PROVIDERS` 清单（`[env 前缀, 构造器]`）、`ProviderRegistry`、供应商适配 |
+| `message` | `Message`、`ChatOptions`（模型配置项）、`ChatRequest`（wire）、`ChatResponse`（结构化响应）、`ChatStreamEvent` |
+| `provider` | `Provider` trait（含默认流式退化实现）、`PROVIDERS` 清单（`[env 前缀, 构造器]`）、`ProviderRegistry` |
 
-## 数据流（simple_chat）
+## 结构化响应（ChatResponse）
 
-1. 首次调用：`build_registry` 遍历 `PROVIDERS` 清单，对每个已配置（env 有非空 key）的供应商构建实例
-2. 每个实例注册在其 `models` 列表 + 配置的 `default_model` 下
-3. `simple_chat(model)` → 注册表定位 → `provider.chat(messages)` → `post_json` → 真实请求
-4. 之后调用直接命中已构建的注册表，零配置开销
+OpenAI Responses API 形状：`id` / `object` / `created_at` / `status` / `model` / `output[]`（message 或 function_call，含 content 文本）/ `usage`（input/output/total tokens）。`ChatCompletionResponse`（wire）经 `into_response()` 映射。
+
+## 模型配置项（ChatOptions）
+
+thinking / reasoning_effort / max_tokens / response_format / stop / stream / temperature / top_p / tools / tool_choice / logprobs / top_logprobs。`None` 字段序列化时跳过，经 `#[serde(flatten)]` 注入 wire 请求顶层。
 
 ## env 约定
 
@@ -49,7 +75,7 @@ DEEPSEEK_DEFAULT_EFFORT=          # 预留
 
 ## 接入新供应商
 
-1. `provider/openai.rs` 实现 `Provider`（调 `post_json` + `ChatRequest`/`ChatResponse`）
+1. `provider/openai.rs` 实现 `Provider`（chat + chat_stream，可只实现 chat 用默认流式）
 2. 定义 `MODELS` 常量
 3. `PROVIDERS` 清单加一行（name = env 前缀）
 
@@ -58,18 +84,17 @@ config、registry、facade 零改动。
 ## 测试
 
 ```bash
-cargo test -p ai-core                # hermetic：mock 服务器 + 单元测试
-cargo test -p ai-core -- --ignored   # 真实集成：读根目录 .env，请求真实 API
+cargo test -p ai-core                # hermetic：mock 服务器 + SSE mock + 单元测试
+cargo test -p ai-core -- --ignored   # 真实集成：读根目录 .env，真实 API（含流式）
 ```
 
 ## 已知隐患 / 设计权衡
 
-1. **model 路由 ≠ 实际请求 model**：注册表按 model 定位 provider，但 `chat()` 使用 provider 配置里的 `default_model` 发起请求。`simple_chat("deepseek-reasoner", ...)` 会路由到 DeepSeek，但请求体里可能仍是 `deepseek-v4-flash`。若需"传入 model 即请求 model"，`Provider::chat` 需加 model 参数。
-2. **注册表一旦构建不再刷新**：运行期改 env 不生效（重启生效，符合"启动时读取"设计，需知晓）。
-3. **env 缺失静默降级**：key 缺失时供应商直接不注册，报错发生在运行时（"未注册的 model"），而非启动时。启动时校验需调用方主动检查。
-4. **Response 只保留文本**：usage、finish_reason、reasoning_content（deepseek-reasoner）均被丢弃，将来做流式/统计需扩展 wire 结构。
-5. **无重试**：手写 reqwest 相比 async-openai 无自动重试/退避，网络抖动直接报错。
-6. **全局 60s 超时**：所有请求共享，无 per-call 配置。
-7. **测试与静态 REGISTRY 耦合**：OnceLock 全局状态使 facade 无法注入 mock，真实路由测试依赖真实 API。
-8. **`default_effort` 字段未使用**：预留字段。
-9. **key 安全**：`.env` 不入库（已 gitignore + `.example.env`），曾误提交过，历史已清理；key 视为敏感信息。
+1. **model 记忆语义**：请求的 model 直接进入请求体（路由 model = 请求 model）。provider 会记住用户习惯：请求 model / reasoning_effort 与配置不一致时更新 `default_model` / `default_effort`（进程内生效，不写回 .env）。
+2. **thinking 参数为 Responses API 字段**：deepseek 走 chat/completions，传 `thinking` 可能被拒（未知参数），仅在显式设置时发送。
+3. **注册表构建后不刷新 env**：运行期改 .env 不生效（重启生效）；env 缺失时供应商静默不注册，报错发生在运行时。
+4. **流式无超时**：SSE 可能持续超过 60s，终止由调用方控制（关闭 receiver）。
+5. **重试策略**：传输错误 / 429 / 5xx 指数退避重试最多 5 次（500ms × 2^n，上限 8s，Retry-After 优先）；4xx 不重试。流式重试仅覆盖发送阶段，数据流动后中途错误不重试。
+6. **全局注册表是测试间共享状态**：`register_provider` 的测试会污染后续测试的注册表内容。
+7. **`default_effort` 字段未使用**：仅被记忆逻辑写入，请求体不发送。
+8. **key 安全**：`.env` 不入库（已 gitignore + `.example.env`），key 视为敏感信息。
