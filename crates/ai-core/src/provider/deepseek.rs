@@ -14,6 +14,9 @@ pub struct DeepSeek {
 }
 
 impl DeepSeek {
+    /// 支持的官方 model 列表，用于注册表自动注册
+    pub const MODELS: &'static [&'static str] = &["deepseek-chat", "deepseek-reasoner"];
+
     /// 配置由上层（agent）在启动时加载一次后注入，provider 不感知配置来源
     pub fn new(config: ProviderConfig) -> Self {
         Self { config }
@@ -22,6 +25,10 @@ impl DeepSeek {
 
 #[async_trait]
 impl Provider for DeepSeek {
+    fn models(&self) -> &'static [&'static str] {
+        Self::MODELS
+    }
+
     async fn chat(&self, messages: Vec<Message>) -> anyhow::Result<Response> {
         let api_key = self
             .config
