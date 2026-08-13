@@ -8,7 +8,7 @@ Cargo workspace，两个 crate：
 
 | crate | 职责 |
 |-------|------|
-| `ai-core` | AI 请求层：供应商适配、配置加载、消息/响应模型、HTTP 传输 |
+| `ai-core` | AI 请求层：门面 `simple_chat`/`simple_chat_stream`/`register_provider`/`list_providers`、供应商适配（Registry 路由）、配置加载、HTTP 传输 |
 | `ai-agent` | Agent 管理层：会话编排、工具调用、任务循环（骨架，待实现） |
 
 ```
@@ -40,12 +40,10 @@ DEEPSEEK_DEFAULT_MODEL=deepseek-chat
 约定：`<PROVIDER>_API`、`<PROVIDER>_BASE_URL`、`<PROVIDER>_DEFAULT_MODEL`。
 
 ```rust
-use ai_core::config::get_provider_config;
-use ai_core::message::Message;
-use ai_core::provider::DeepSeek;
+use ai_core::{message::Message, simple_chat, ChatOptions};
 
-let provider = DeepSeek::new(get_provider_config("DEEPSEEK").unwrap());
-let resp = provider.chat(vec![Message::user("你好")]).await?;
+let context = vec![Message::user("你好")];
+let resp = simple_chat("deepseek-chat", context, ChatOptions::default()).await?;
 println!("{}", resp.text());
 ```
 
